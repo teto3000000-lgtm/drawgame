@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sketch &amp; Guess</title>
+<meta name="claude:search" content="Sketch and Guess is a turn-based drawing party game. Players enter their names, take turns drawing a secret word, and others type guesses to score points. Similar to Pictionary.">
+<style>
+:root{--bg:#e9eefc;--card:#fff;--ink:#17225c;--mute:#5b648f;--pop:#ff5a36;--on:#fff;--line:#17225c;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10173d;--card:#1b2456;--ink:#eef1ff;--mute:#aab2dc;--line:#8c97d8;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#10173d;--card:#1b2456;--ink:#eef1ff;--mute:#aab2dc;--line:#8c97d8;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:620px;margin:auto;padding:16px}
+h1{margin:0 0 12px;font:800 2rem/1.1 ui-rounded,"Trebuchet MS",sans-serif}
+.box{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:12px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button,input,select{font:inherit;padding:9px 14px;border-radius:10px;border:2px solid var(--line);background:var(--card);color:var(--ink)}
+input{flex:1;min-width:0}
+button{cursor:pointer;font-weight:700}
+.go{background:var(--pop);border-color:var(--pop);color:var(--on)}
+canvas{width:100%;aspect-ratio:4/3;background:#fff;border:2px solid var(--line);border-radius:14px;touch-action:none;display:block}
+.ink{width:34px;height:34px;padding:0;border-radius:50%}
+ul{list-style:none;margin:8px 0 0;padding:0}
+li{display:flex;justify-content:space-between;gap:8px;padding:3px 0;overflow-wrap:anywhere}
+p{margin:4px 0}.mute{color:var(--mute);font-size:.9rem}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Sketch &amp; Guess</h1>
+<p id="note" class="mute">Connecting…</p>
+<p><button id="solo">Play on one screen instead</button></p>
+<div id="join" class="box row" hidden>
+  <input id="name" maxlength="20" placeholder="Your name">
+  <button class="go" id="joinBtn">Join game</button>
+</div>
+<div id="game" hidden>
+  <div class="box"><p id="status"></p><div class="row" id="choices"></div></div>
+  <canvas id="pad" width="800" height="600" aria-label="Drawing board"></canvas>
+  <div class="row" id="tools" style="margin:8px 0" hidden></div>
+  <div class="box row" id="guessBox" style="margin-top:12px">
+    <select id="who" aria-label="Who is guessing" hidden></select>
+    <input id="guess" maxlength="40" placeholder="Type your guess">
+    <button class="go" id="send">Guess</button>
+  </div>
+  <div class="box" style="margin-top:12px"><strong>Guesses</strong><ul id="feed"></ul></div>
+  <div class="box"><strong>Scores</strong><ul id="scores"></ul>
+    <div class="row"><button id="skip">Skip turn</button></div></div>
+</div>
+</main>
+<script>
+const $=i=>document.getElementById(i);
+const WORDS="cat,pizza,rocket,camel,pyramid,umbrella,guitar,elephant,bicycle,volcano,robot,lighthouse,snowman,airplane,banana,castle,glasses,octopus,rainbow,football,coffee,dentist,fishing,moon,ladder,cactus,penguin,key,train,watermelon".split(",");
+let db=null,me=null,data={players:{},game:{},strokes:{},guesses:{}},choice=[],choiceRound=0,color="#17225c",width=5,chain=Promise.resolve();
+const local={players:{},game:{},strokes:{},guesses:{}};
+function save(col,id,val){
+  if(!db){if(val)local[col][id]=val;else delete local[col][id];data[col]={...local[col]};render();return}
+  if(val){data[col]={...data[col],[id]:val}}
+  chain=chain.then(()=>{const d=db.doc(col+"/"+id);return val?d.set(val):d.delete()})
+    .catch(()=>{$("note").textContent="Could not save. Ask the owner to give you access to play (not view only), then reload."});
+}
+const list=()=>Object.entries(data.players).map(([id,p])=>({id,...p})).sort((a,b)=>a.t-b.t);
+const round=()=>(data.game.main||{}).r||1;
+const main=()=>data.game.main||{r:1};
+const drawer=()=>{const p=list();return p[(round()-1)%p.length]};
+const iDraw=()=>{const d=drawer();return !!d&&(!db||d.id===me)};
+function item(ul,a,b){const li=document.createElement("li"),x=document.createElement("span"),y=document.createElement("span");x.textContent=a;y.textContent=b;li.append(x,y);ul.append(li)}
+function btn(box,text,fn,cls){const b=document.createElement("button");b.textContent=text;b.className=cls||"";b.onclick=fn;box.append(b);return b}
+let peek=false;
+function render(){
+  const p=list(),m=main(),d=drawer(),joined=db?!!data.players[me]:p.length>=2;
+  $("join").hidden=db?joined:false;
+  $("game").hidden=db?!joined:p.length<1;
+  if(!db)$("note").textContent="One-screen mode: add every player’s name, then share this screen.";
+  else if(joined)$("note").textContent="Players: "+p.map(x=>x.name).join(", ");
+  else $("note").textContent="Enter your name to join.";
+  if(!d)return;
+  const c=$("choices");c.textContent="";
+  const playing=p.length>1&&m.word&&!m.done;
+  if(p.length<2)$("status").textContent="Waiting for at least one more player…";
+  else if(m.done){
+    $("status").textContent=m.winner+" got it! The word was “"+m.word+"”.";
+    btn(c,"Next turn",next,"go");
+  }else if(!m.word){
+    $("status").textContent=iDraw()?d.name+", your turn to draw. Pick a word"+(db?":":" (others look away):"):d.name+" is picking a word…";
+    if(iDraw()){
+      if(choiceRound!==m.r){choiceRound=m.r;choice=[...WORDS].sort(()=>Math.random()-.5).slice(0,3)}
+      choice.forEach(w=>btn(c,w,()=>{peek=false;save("game","main",{r:round(),word:w})}));
+    }
+  }else if(db&&iDraw())$("status").textContent="Draw this: "+m.word;
+  else{
+    $("status").textContent=d.name+" is drawing. "+m.word.length+" letters."+(!db&&peek?" Word: "+m.word:"");
+    if(!db)btn(c,peek?"Hide word":"Show word to drawer",()=>{peek=!peek;render()});
+  }
+  $("tools").hidden=!(playing&&iDraw());
+  $("guessBox").hidden=!playing||(db&&iDraw());
+  const who=$("who");who.hidden=!!db;
+  if(!db){const old=who.value;who.textContent="";p.filter(x=>x.id!==d.id).forEach(x=>who.add(new Option(x.name,x.id)));if([...who.options].some(o=>o.value===old))who.value=old}
+  const f=$("feed");f.textContent="";
+  Object.values(data.guesses).filter(g=>g.r===m.r).sort((a,b)=>b.t-a.t).slice(0,8).forEach(g=>item(f,g.name,g.ok?"Correct!":g.text));
+  const s=$("scores");s.textContent="";
+  const pts={};Object.values(data.guesses).filter(g=>g.ok).forEach(g=>{pts[g.by]=(pts[g.by]||0)+2;pts[g.d]=(pts[g.d]||0)+1});
+  p.forEach(x=>item(s,x.name+(x.id===d.id?" (drawing)":""),pts[x.id]||0));
+  draw();
+}
+function next(){peek=false;Object.keys(data.strokes).forEach(k=>save("strokes",k,null));save("game","main",{r:round()+1})}
+const pad=$("pad"),g=pad.getContext("2d");let cur=null,curId=null,sent=0;
+function line(s){g.strokeStyle=s.c;g.lineWidth=s.w;g.lineCap=g.lineJoin="round";g.beginPath();const q=s.p;g.moveTo(q[0],q[1]);for(let i=0;i<q.length;i+=2)g.lineTo(q[i],q[i+1]);g.stroke()}
+function draw(){g.clearRect(0,0,800,600);const all={...data.strokes};if(cur)all[curId]=cur;Object.values(all).filter(s=>s.r===round()).sort((a,b)=>a.t-b.t).forEach(line)}
+const pt=e=>{const b=pad.getBoundingClientRect();return[Math.round((e.clientX-b.left-pad.clientLeft)*800/pad.clientWidth),Math.round((e.clientY-b.top-pad.clientTop)*600/pad.clientHeight)]};
+pad.onpointerdown=e=>{if($("tools").hidden||cur)return;pad.setPointerCapture(e.pointerId);curId="s"+Date.now();cur={r:round(),t:Date.now(),c:color,w:width,p:pt(e)};sent=Date.now();draw()};
+pad.onpointermove=e=>{if(!cur)return;cur.p=cur.p.concat(pt(e));draw();if(db&&Date.now()-sent>700){sent=Date.now();save("strokes",curId,{...cur})}};
+pad.onpointerup=pad.onpointercancel=()=>{if(!cur)return;const s=cur;cur=null;if(s.r===round())save("strokes",curId,s)};
+["#17225c","#e5342b","#1f9d55","#1e6fe0","#f2b400","#8b4a1f"].forEach(c=>{const b=btn($("tools"),"",()=>{color=c;width=5},"ink");b.style.background=c;b.setAttribute("aria-label","Color "+c)});
+btn($("tools"),"Eraser",()=>{color="#ffffff";width=30});
+btn($("tools"),"Clear",()=>Object.keys(data.strokes).forEach(k=>save("strokes",k,null)));
+$("joinBtn").onclick=()=>{const n=$("name").value.trim();if(!n)return;const id=db?me:"p"+Date.now();$("name").value="";save("players",id,{name:n,t:Date.now()});render()};
+$("send").onclick=()=>{
+  const text=$("guess").value.trim(),m=main(),by=db?me:$("who").value,pl=data.players[by];
+  if(!text||!pl||!m.word||m.done)return;
+  const ok=text.toLowerCase()===m.word;$("guess").value="";
+  save("guesses","g"+Date.now()+by,{r:m.r,name:pl.name,by,d:drawer().id,text,ok,t:Date.now()});
+  if(ok)save("game","main",{...m,done:true,winner:pl.name});
+};
+$("guess").onkeydown=e=>{if(e.key==="Enter")$("send").click()};
+$("name").onkeydown=e=>{if(e.key==="Enter")$("joinBtn").click()};
+$("skip").onclick=next;
+let solo=false,unsub=[];
+$("solo").onclick=()=>{solo=true;unsub.forEach(f=>f());db=null;cur=null;data={players:{...local.players},game:{},strokes:{},guesses:{}};$("solo").hidden=true;render()};
+(async()=>{
+  try{
+    const use=window.claude&&window.claude.use;
+    if(use&&!solo){const u=await window.claude.use("user");const d=await window.claude.use("db");const id=u&&await u.id();if(d&&id&&!solo){db=d;me=id}}
+  }catch(e){db=null}
+  if(db)unsub=Object.keys(data).map(col=>db.collection(col).onSnapshot(s=>{data[col]=Object.fromEntries(s.docs.map(x=>[x.id,x.data()]));render()},()=>{$("note").textContent="Lost connection. Reload the page."}));
+  $("solo").hidden=!db;
+  render();
+})();
+</script>
+</body>
+</html>
